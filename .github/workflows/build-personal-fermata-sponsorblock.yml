@@ -1,0 +1,168 @@
+name: Build YoutubeCar Personal - Fermata Skip + SponsorBlock
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "tools/youtube-sponsorblock.js"
+      - "tools/patch_youtubecar_fermata_ads.py"
+      - "tools/FERMATA-SPONSORBLOCK-NOTES.md"
+      - ".github/workflows/build-personal-fermata-sponsorblock.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ytcar-personal-fermata-sponsorblock
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Patch and rebuild Personal APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      YTCAR_KEYSTORE_BASE64: ${{ secrets.YTCAR_KEYSTORE_BASE64 }}
+      YTCAR_KEYSTORE_PASSWORD: ${{ secrets.YTCAR_KEYSTORE_PASSWORD }}
+      YTCAR_KEY_ALIAS: ${{ secrets.YTCAR_KEY_ALIAS }}
+      YTCAR_KEY_PASSWORD: ${{ secrets.YTCAR_KEY_PASSWORD }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Download Apktool
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/apktool" work dist
+          RELEASE="$(curl -fsSL https://api.github.com/repos/iBotPeaches/Apktool/releases/latest)"
+          ASSET_URL="$(printf '%s' "$RELEASE" | jq -r '[.assets[] | select(.name | test("^apktool_[0-9].*\\.jar$"))][0].url // empty')"
+          if [[ -z "$ASSET_URL" ]]; then
+            echo "::error::Apktool release JAR was not found."
+            exit 1
+          fi
+          curl -fL --retry 3 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/octet-stream" \
+            "$ASSET_URL" -o "$RUNNER_TEMP/apktool/apktool.jar"
+          java -jar "$RUNNER_TEMP/apktool/apktool.jar" --version
+
+      - name: Decode original Personal APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s YoutubeCar-v17-Personal.apk
+          sha256sum YoutubeCar-v17-Personal.apk | tee dist/source-sha256.txt
+          java -jar "$RUNNER_TEMP/apktool/apktool.jar" d -f \
+            YoutubeCar-v17-Personal.apk -o work/decoded
+
+      - name: Apply Fermata-style player skip and SponsorBlock
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tools/patch_youtubecar_fermata_ads.py \
+            work/decoded tools/youtube-sponsorblock.js | tee dist/patch-report.txt
+          node --check work/decoded/assets/player-bridge.js
+          grep -q "YTCAR_SPONSORBLOCK_INTEGRATION" work/decoded/assets/player-bridge.js
+          grep -q "return-object v0" work/decoded/smali/com/otonoj1301/ytcar/mod/MediaButtonHelper.smali
+
+      - name: Rebuild APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -jar "$RUNNER_TEMP/apktool/apktool.jar" b work/decoded \
+            -o dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock-unsigned.apk
+
+      - name: Verify rebuilt APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -t dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock-unsigned.apk
+          mkdir -p work/verify
+          java -jar "$RUNNER_TEMP/apktool/apktool.jar" d -f \
+            dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock-unsigned.apk \
+            -o work/verify
+          node --check work/verify/assets/player-bridge.js
+          grep -q "YTCAR_SPONSORBLOCK_INTEGRATION" work/verify/assets/player-bridge.js
+          grep -q "Legacy Google-domain interception disabled" \
+            work/verify/smali/com/otonoj1301/ytcar/mod/MediaButtonHelper.smali
+          {
+            echo "# Build verification"
+            echo
+            echo "- Original APK SHA-256:"
+            cat dist/source-sha256.txt
+            echo "- Apktool rebuild: successful"
+            echo "- Re-decode verification: successful"
+            echo "- JavaScript syntax check: successful"
+            echo "- Legacy network interceptor: disabled"
+            echo "- Fermata-style player ad seek: installed"
+            echo "- SponsorBlock API integration: installed"
+          } > dist/BUILD-REPORT.md
+
+      - name: Sign APK with supplied release key (optional)
+        if: ${{ env.YTCAR_KEYSTORE_BASE64 != '' && env.YTCAR_KEYSTORE_PASSWORD != '' && env.YTCAR_KEY_ALIAS != '' && env.YTCAR_KEY_PASSWORD != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s' "$YTCAR_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/ytcar-release.jks"
+          SDK="$ANDROID_HOME"
+          if [[ -z "$SDK" ]]; then SDK="$ANDROID_SDK_ROOT"; fi
+          APKSIGNER="$(find "$SDK/build-tools" -type f -name apksigner 2>/dev/null | sort -V | tail -1)"
+          ZIPALIGN="$(find "$SDK/build-tools" -type f -name zipalign 2>/dev/null | sort -V | tail -1)"
+          if [[ -z "$APKSIGNER" || -z "$ZIPALIGN" ]]; then
+            echo "::error::Android build-tools (apksigner/zipalign) not found."
+            exit 1
+          fi
+          "$ZIPALIGN" -f -p 4 \
+            dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock-unsigned.apk \
+            dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock-aligned.apk
+          "$APKSIGNER" sign \
+            --ks "$RUNNER_TEMP/ytcar-release.jks" \
+            --ks-key-alias "$YTCAR_KEY_ALIAS" \
+            --ks-pass env:YTCAR_KEYSTORE_PASSWORD \
+            --key-pass env:YTCAR_KEY_PASSWORD \
+            --out dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock.apk \
+            dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock-aligned.apk
+          "$APKSIGNER" verify --verbose --print-certs \
+            dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock.apk \
+            > dist/SIGNATURE-REPORT.txt
+          echo "- APK signed with provided key." >> dist/BUILD-REPORT.md
+
+      - name: Record unsigned status when no release key is configured
+        if: ${{ env.YTCAR_KEYSTORE_BASE64 == '' || env.YTCAR_KEYSTORE_PASSWORD == '' || env.YTCAR_KEY_ALIAS == '' || env.YTCAR_KEY_PASSWORD == '' }}
+        shell: bash
+        run: |
+          echo "- No signing secrets configured; APK remains unsigned and is not installable yet." >> dist/BUILD-REPORT.md
+          echo "- Add the four YTCAR_* signing secrets to sign with the existing certificate." >> dist/BUILD-REPORT.md
+
+      - name: Package patch source and report
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/patch-source
+          cp tools/youtube-sponsorblock.js tools/patch_youtubecar_fermata_ads.py \
+            tools/FERMATA-SPONSORBLOCK-NOTES.md dist/patch-source/
+          (cd dist && zip -qr YoutubeCar-v17-Personal-Fermata-SponsorBlock-source.zip patch-source BUILD-REPORT.md patch-report.txt source-sha256.txt)
+
+      - name: Upload APK and patch source
+        uses: actions/upload-artifact@v4
+        with:
+          name: YoutubeCar-v17-Personal-Fermata-SponsorBlock
+          path: |
+            dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock*.apk
+            dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock-source.zip
+            dist/BUILD-REPORT.md
+            dist/SIGNATURE-REPORT.txt
+          if-no-files-found: error
+          retention-days: 30

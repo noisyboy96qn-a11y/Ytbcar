@@ -42,22 +42,24 @@ jobs:
           java-version: "17"
 
       - name: Download Apktool and JADX
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/apk-decode-tools" decoded
 
           APKTOOL_RELEASE="$(curl -fsSL https://api.github.com/repos/iBotPeaches/Apktool/releases/latest)"
-          APKTOOL_URL="$(printf '%s' "$APKTOOL_RELEASE" | jq -r '[.assets[] | select(.name | test("^apktool_[0-9].*\\.jar$"))][0].browser_download_url // empty')"
+          APKTOOL_URL="$(printf '%s' "$APKTOOL_RELEASE" | jq -r '[.assets[] | select(.name | test("^apktool_[0-9].*\\.jar$"))][0].url // empty')"
           test -n "$APKTOOL_URL"
-          curl -fL "$APKTOOL_URL" -o "$RUNNER_TEMP/apk-decode-tools/apktool.jar"
+          curl -fL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$APKTOOL_URL" -o "$RUNNER_TEMP/apk-decode-tools/apktool.jar"
           APKTOOL_VERSION="$(java -jar "$RUNNER_TEMP/apk-decode-tools/apktool.jar" --version)"
           echo "APKTOOL_VERSION=$APKTOOL_VERSION" >> "$GITHUB_ENV"
 
           JADX_RELEASE="$(curl -fsSL https://api.github.com/repos/skylot/jadx/releases/latest)"
-          JADX_URL="$(printf '%s' "$JADX_RELEASE" | jq -r '[.assets[] | select(.name | test("^jadx-[0-9].*\\.zip$"))][0].browser_download_url // empty')"
+          JADX_URL="$(printf '%s' "$JADX_RELEASE" | jq -r '[.assets[] | select(.name | test("^jadx-[0-9].*\\.zip$"))][0].url // empty')"
           test -n "$JADX_URL"
-          curl -fL "$JADX_URL" -o "$RUNNER_TEMP/apk-decode-tools/jadx.zip"
+          curl -fL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$JADX_URL" -o "$RUNNER_TEMP/apk-decode-tools/jadx.zip"
           mkdir -p "$RUNNER_TEMP/apk-decode-tools/jadx"
           unzip -q "$RUNNER_TEMP/apk-decode-tools/jadx.zip" -d "$RUNNER_TEMP/apk-decode-tools/jadx"
 

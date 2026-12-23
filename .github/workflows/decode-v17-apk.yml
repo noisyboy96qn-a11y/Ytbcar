@@ -7,7 +7,6 @@ on:
       - main
     paths:
       - "YoutubeCar-v17.apk"
-      - ".github/workflows/decode-v17-apk.yml"
 
 permissions:
   contents: read
@@ -77,7 +76,7 @@ jobs:
           java -jar "$RUNNER_TEMP/apk-decode-tools/apktool.jar" d -f \
             "YoutubeCar-v17.apk" -o "decoded/apktool" \
             2>&1 | tee "decoded/apktool.log"
-          code=\${PIPESTATUS[0]}
+          code=${PIPESTATUS[0]}
           echo "$code" > decoded/apktool.exit-code
 
       - name: Decompile APK to Java with JADX
@@ -86,7 +85,7 @@ jobs:
           set +e
           "$JADX_BIN" --show-bad-code -d "decoded/jadx" \
             "YoutubeCar-v17.apk" 2>&1 | tee "decoded/jadx.log"
-          code=\${PIPESTATUS[0]}
+          code=${PIPESTATUS[0]}
           echo "$code" > decoded/jadx.exit-code
 
       - name: Analyze decompilation results
@@ -105,7 +104,7 @@ jobs:
           METHOD_OCCURRENCES="$(grep -Roh --include='*.java' 'Method not decompiled' decoded/jadx 2>/dev/null | wc -l | tr -d ' ')"
           UOE_OCCURRENCES="$(grep -Roh --include='*.java' 'UnsupportedOperationException' decoded/jadx 2>/dev/null | wc -l | tr -d ' ')"
           LOG_ERROR_LINES="$(grep -Eic 'ERROR|Exception|FATAL' decoded/jadx.log 2>/dev/null || true)"
-          LOG_ERROR_LINES="\${LOG_ERROR_LINES:-0}"
+          LOG_ERROR_LINES="${LOG_ERROR_LINES:-0}"
 
           {
             echo "# YoutubeCar-v17.apk decode report"

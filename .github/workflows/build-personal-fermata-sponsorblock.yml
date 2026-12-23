@@ -39,6 +39,11 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Set up Android signing tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;36.0.0'
+
       - name: Download Apktool
         env:
           GH_TOKEN: ${{ github.token }}
@@ -115,41 +120,64 @@ jobs:
             echo "- SponsorBlock API integration: installed"
           } > dist/BUILD-REPORT.md
 
-      - name: Sign APK with supplied release key (optional)
-        if: ${{ env.YTCAR_KEYSTORE_BASE64 != '' && env.YTCAR_KEYSTORE_PASSWORD != '' && env.YTCAR_KEY_ALIAS != '' && env.YTCAR_KEY_PASSWORD != '' }}
+      - name: Align and sign APK
         shell: bash
+        env:
+          YTCAR_KEYSTORE_BASE64: ${{ secrets.YTCAR_KEYSTORE_BASE64 }}
+          YTCAR_KEYSTORE_PASSWORD: ${{ secrets.YTCAR_KEYSTORE_PASSWORD }}
+          YTCAR_KEY_ALIAS: ${{ secrets.YTCAR_KEY_ALIAS }}
+          YTCAR_KEY_PASSWORD: ${{ secrets.YTCAR_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          printf '%s' "$YTCAR_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/ytcar-release.jks"
-          SDK="$ANDROID_HOME"
-          if [[ -z "$SDK" ]]; then SDK="$ANDROID_SDK_ROOT"; fi
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           APKSIGNER="$(find "$SDK/build-tools" -type f -name apksigner 2>/dev/null | sort -V | tail -1)"
           ZIPALIGN="$(find "$SDK/build-tools" -type f -name zipalign 2>/dev/null | sort -V | tail -1)"
           if [[ -z "$APKSIGNER" || -z "$ZIPALIGN" ]]; then
             echo "::error::Android build-tools (apksigner/zipalign) not found."
             exit 1
           fi
+
+          KEYSTORE="$RUNNER_TEMP/ytcar-release.p12"
+          if [[ -n "$YTCAR_KEYSTORE_BASE64" && -n "$YTCAR_KEYSTORE_PASSWORD" && -n "$YTCAR_KEY_ALIAS" && -n "$YTCAR_KEY_PASSWORD" ]]; then
+            printf '%s' "$YTCAR_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+            KEY_ALIAS="$YTCAR_KEY_ALIAS"
+            STORE_PASS="$YTCAR_KEYSTORE_PASSWORD"
+            KEY_PASS="$YTCAR_KEY_PASSWORD"
+            SIGNING_MODE="provided release key"
+          else
+            echo "::warning::No release signing key configured; generating a new one-time signing key."
+            STORE_PASS="$(openssl rand -hex 32)"
+            KEY_PASS="$STORE_PASS"
+            KEY_ALIAS="ytcar-personal-onetime"
+            keytool -genkeypair -noprompt -v \
+              -keystore "$KEYSTORE" -storetype PKCS12 \
+              -storepass "$STORE_PASS" -keypass "$KEY_PASS" \
+              -alias "$KEY_ALIAS" -keyalg RSA -keysize 4096 -validity 10000 \
+              -dname "CN=YoutubeCar Personal, OU=Personal App, O=Private, C=VN"
+            SIGNING_MODE="new one-time key"
+          fi
+
           "$ZIPALIGN" -f -p 4 \
             dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock-unsigned.apk \
             dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock-aligned.apk
           "$APKSIGNER" sign \
-            --ks "$RUNNER_TEMP/ytcar-release.jks" \
-            --ks-key-alias "$YTCAR_KEY_ALIAS" \
-            --ks-pass env:YTCAR_KEYSTORE_PASSWORD \
-            --key-pass env:YTCAR_KEY_PASSWORD \
+            --ks "$KEYSTORE" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$STORE_PASS" \
+            --key-pass "pass:$KEY_PASS" \
             --out dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock.apk \
             dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock-aligned.apk
           "$APKSIGNER" verify --verbose --print-certs \
             dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock.apk \
             > dist/SIGNATURE-REPORT.txt
-          echo "- APK signed with provided key." >> dist/BUILD-REPORT.md
-
-      - name: Record unsigned status when no release key is configured
-        if: ${{ env.YTCAR_KEYSTORE_BASE64 == '' || env.YTCAR_KEYSTORE_PASSWORD == '' || env.YTCAR_KEY_ALIAS == '' || env.YTCAR_KEY_PASSWORD == '' }}
-        shell: bash
-        run: |
-          echo "- No signing secrets configured; APK remains unsigned and is not installable yet." >> dist/BUILD-REPORT.md
-          echo "- Add the four YTCAR_* signing secrets to sign with the existing certificate." >> dist/BUILD-REPORT.md
+          {
+            echo "- APK signature verification: successful"
+            echo "- Signing mode: $SIGNING_MODE"
+            if [[ "$SIGNING_MODE" == "new one-time key" ]]; then
+              echo "- Certificate does not match any existing installation; uninstall the prior app before installing this APK."
+              echo "- The generated private key is not persisted; future APKs signed with a different key will require the same reinstall process."
+            fi
+          } >> dist/BUILD-REPORT.md
 
       - name: Package patch source and report
         shell: bash

@@ -1,0 +1,156 @@
+name: Decode YoutubeCar v17 APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "YoutubeCar-v17.apk"
+      - ".github/workflows/decode-v17-apk.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: decode-youtubecar-v17-standard
+  cancel-in-progress: false
+
+jobs:
+  decode:
+    name: Decode YoutubeCar-v17.apk (Apktool + JADX)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify source APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "YoutubeCar-v17.apk"
+          echo "APK_SHA256=$(sha256sum YoutubeCar-v17.apk | awk '{print $1}')" >> "$GITHUB_ENV"
+          echo "APK_SIZE=$(stat -c %s YoutubeCar-v17.apk)" >> "$GITHUB_ENV"
+          file "YoutubeCar-v17.apk"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Download Apktool and JADX
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/apk-decode-tools" decoded
+
+          APKTOOL_RELEASE="$(curl -fsSL https://api.github.com/repos/iBotPeaches/Apktool/releases/latest)"
+          APKTOOL_URL="$(printf '%s' "$APKTOOL_RELEASE" | jq -r '[.assets[] | select(.name | test("^apktool_[0-9].*\\.jar$"))][0].browser_download_url // empty')"
+          test -n "$APKTOOL_URL"
+          curl -fL "$APKTOOL_URL" -o "$RUNNER_TEMP/apk-decode-tools/apktool.jar"
+          APKTOOL_VERSION="$(java -jar "$RUNNER_TEMP/apk-decode-tools/apktool.jar" --version)"
+          echo "APKTOOL_VERSION=$APKTOOL_VERSION" >> "$GITHUB_ENV"
+
+          JADX_RELEASE="$(curl -fsSL https://api.github.com/repos/skylot/jadx/releases/latest)"
+          JADX_URL="$(printf '%s' "$JADX_RELEASE" | jq -r '[.assets[] | select(.name | test("^jadx-[0-9].*\\.zip$"))][0].browser_download_url // empty')"
+          test -n "$JADX_URL"
+          curl -fL "$JADX_URL" -o "$RUNNER_TEMP/apk-decode-tools/jadx.zip"
+          mkdir -p "$RUNNER_TEMP/apk-decode-tools/jadx"
+          unzip -q "$RUNNER_TEMP/apk-decode-tools/jadx.zip" -d "$RUNNER_TEMP/apk-decode-tools/jadx"
+
+          JADX_BIN="$(find "$RUNNER_TEMP/apk-decode-tools/jadx" -type f -path '*/bin/jadx' -print -quit)"
+          test -n "$JADX_BIN"
+          chmod +x "$JADX_BIN"
+          echo "JADX_BIN=$JADX_BIN" >> "$GITHUB_ENV"
+          JADX_VERSION="$("$JADX_BIN" --version)"
+          echo "JADX_VERSION=$JADX_VERSION" >> "$GITHUB_ENV"
+
+      - name: Decode APK resources and Smali with Apktool
+        shell: bash
+        run: |
+          set +e
+          java -jar "$RUNNER_TEMP/apk-decode-tools/apktool.jar" d -f \
+            "YoutubeCar-v17.apk" -o "decoded/apktool" \
+            2>&1 | tee "decoded/apktool.log"
+          code=\${PIPESTATUS[0]}
+          echo "$code" > decoded/apktool.exit-code
+
+      - name: Decompile APK to Java with JADX
+        shell: bash
+        run: |
+          set +e
+          "$JADX_BIN" --show-bad-code -d "decoded/jadx" \
+            "YoutubeCar-v17.apk" 2>&1 | tee "decoded/jadx.log"
+          code=\${PIPESTATUS[0]}
+          echo "$code" > decoded/jadx.exit-code
+
+      - name: Analyze decompilation results
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p decoded/analysis
+          APKTOOL_CODE="$(cat decoded/apktool.exit-code 2>/dev/null || echo not-run)"
+          JADX_CODE="$(cat decoded/jadx.exit-code 2>/dev/null || echo not-run)"
+          JAVA_FILES="$(find decoded/jadx -type f -name '*.java' 2>/dev/null | wc -l | tr -d ' ')"
+          SMALI_FILES="$(find decoded/apktool -type f -name '*.smali' 2>/dev/null | wc -l | tr -d ' ')"
+          MANIFEST_PRESENT="no"
+          if [[ -s decoded/apktool/AndroidManifest.xml ]]; then MANIFEST_PRESENT="yes"; fi
+
+          METHOD_MARKERS="$(grep -RIl --include='*.java' 'Method not decompiled' decoded/jadx 2>/dev/null | wc -l | tr -d ' ')"
+          METHOD_OCCURRENCES="$(grep -Roh --include='*.java' 'Method not decompiled' decoded/jadx 2>/dev/null | wc -l | tr -d ' ')"
+          UOE_OCCURRENCES="$(grep -Roh --include='*.java' 'UnsupportedOperationException' decoded/jadx 2>/dev/null | wc -l | tr -d ' ')"
+          LOG_ERROR_LINES="$(grep -Eic 'ERROR|Exception|FATAL' decoded/jadx.log 2>/dev/null || true)"
+          LOG_ERROR_LINES="\${LOG_ERROR_LINES:-0}"
+
+          {
+            echo "# YoutubeCar-v17.apk decode report"
+            echo
+            echo "- Source file: \`YoutubeCar-v17.apk\`"
+            echo "- APK SHA-256: \`$APK_SHA256\`"
+            echo "- APK size: \`$APK_SIZE bytes\`"
+            echo "- Apktool: \`$APKTOOL_VERSION\` (exit code: \`$APKTOOL_CODE\`)"
+            echo "- JADX: \`$JADX_VERSION\` (exit code: \`$JADX_CODE\`)"
+            echo
+            echo "## Output counts"
+            echo "- Decompiled Java files: **$JAVA_FILES**"
+            echo "- Smali files: **$SMALI_FILES**"
+            echo "- Decoded AndroidManifest.xml: **$MANIFEST_PRESENT**"
+            echo
+            echo "## JADX incomplete-decompilation indicators"
+            echo "- Java files containing 'Method not decompiled': **$METHOD_MARKERS**"
+            echo "- Occurrences of 'Method not decompiled': **$METHOD_OCCURRENCES**"
+            echo "- Occurrences of 'UnsupportedOperationException': **$UOE_OCCURRENCES**"
+            echo "- JADX log lines matching ERROR/Exception/FATAL: **$LOG_ERROR_LINES**"
+            echo
+            echo "Counts above are diagnostic indicators, not necessarily unique application-code defects. Some may originate in bundled libraries."
+            echo
+            echo "## Files"
+            echo "- \`apktool/\`: manifest, resources, assets and Smali."
+            echo "- \`jadx/\`: Java source reconstruction and JADX resources."
+            echo "- \`*.log\`: complete tool logs."
+          } > decoded/analysis/REPORT.md
+
+          grep -RIn --include='*.java' 'Method not decompiled' decoded/jadx \
+            > decoded/analysis/methods-not-decompiled.txt 2>/dev/null || true
+          grep -Ein 'ERROR|Exception|FATAL|WARN' decoded/jadx.log \
+            > decoded/analysis/jadx-diagnostics.txt 2>/dev/null || true
+
+          cat decoded/analysis/REPORT.md
+
+      - name: Package decoded project
+        if: always()
+        shell: bash
+        run: |
+          zip -qr "YoutubeCar-v17-decoded.zip" decoded
+
+      - name: Upload decoded project artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: YoutubeCar-v17-decoded
+          path: YoutubeCar-v17-decoded.zip
+          if-no-files-found: error
+          retention-days: 30

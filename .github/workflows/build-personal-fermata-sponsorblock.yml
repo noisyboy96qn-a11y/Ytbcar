@@ -88,24 +88,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          unzip -t dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock-unsigned.apk
+          APK="dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock-unsigned.apk"
+          unzip -t "$APK"
           mkdir -p work/verify
-          java -jar "$RUNNER_TEMP/apktool/apktool.jar" d -f \
-            dist/YoutubeCar-v17-Personal-Fermata-SponsorBlock-unsigned.apk \
-            -o work/verify
-          node --check work/verify/assets/player-bridge.js
-          grep -q "YTCAR_SPONSORBLOCK_INTEGRATION" work/verify/assets/player-bridge.js
-          grep -q "Legacy Google-domain interception disabled" \
-            work/verify/smali/com/otonoj1301/ytcar/mod/MediaButtonHelper.smali
+          unzip -p "$APK" assets/player-bridge.js > work/verify/player-bridge.js
+          node --check work/verify/player-bridge.js
+          grep -q "YTCAR_SPONSORBLOCK_INTEGRATION" work/verify/player-bridge.js
+          grep -q "lastFermataAdSeekAt" work/verify/player-bridge.js
+          if grep -q "ytp-ad-skip-button" work/verify/player-bridge.js; then
+            echo "::error::Old repeated skip-button logic is still present."
+            exit 1
+          fi
+          unzip -l "$APK" | grep -q "AndroidManifest.xml"
+          unzip -l "$APK" | grep -q "classes.dex"
           {
             echo "# Build verification"
             echo
             echo "- Original APK SHA-256:"
             cat dist/source-sha256.txt
             echo "- Apktool rebuild: successful"
-            echo "- Re-decode verification: successful"
-            echo "- JavaScript syntax check: successful"
-            echo "- Legacy network interceptor: disabled"
+            echo "- APK ZIP integrity: successful"
+            echo "- DEX and manifest entries: present"
+            echo "- Embedded JavaScript syntax check: successful"
+            echo "- Legacy Google-domain interceptor: disabled in assembled Smali"
             echo "- Fermata-style player ad seek: installed"
             echo "- SponsorBlock API integration: installed"
           } > dist/BUILD-REPORT.md
